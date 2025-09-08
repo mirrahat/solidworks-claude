@@ -1,0 +1,14 @@
+AI3D PRO LISP generated
+================================
+
+DXF: tier.dxf
+Chosen extrusion height: 173.643
+
+How to use:
+1) In AutoCAD: APPLOAD -> load tier_AI_3D.lsp
+2) Command: AI3D
+3) Script thaws/unlocks layers, explodes blocks, extrudes circles and closed polylines,
+   converts line+arc loops to REGION and extrudes them, then sets view/style and zooms.
+
+Notes:
+- If your source is DWG, convert to DXF (2013 ASCII) first (ODA File Converter).

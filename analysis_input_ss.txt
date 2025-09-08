@@ -2,53 +2,78 @@
 
 ## MAIN ELEMENTS
 
-This appears to be an architectural drawing of door systems showing different configurations with various view options. The drawing includes:
+This appears to be a technical drawing of a cabinet or enclosure with various door configurations, showing front views and sections.
 
-1. Front view door panels with different door configurations
-2. Section views of the door systems
-3. Construction notes
-4. Multiple detailed views labeled V1
+### Key Elements:
+- Multiple front view panels with doors showing different configurations
+- Section views showing interior details
+- Construction notes section at bottom
+- Drawing dimensions and labels for different components
+- Various door and panel arrangements with equipment locations
 
 ## DIMENSIONS
 
-Key dimensions visible in the drawing:
-- Width measurements: 1000mm, 700mm, 800mm
-- Height measurement: approximately 2100mm (based on grid)
-- Section dimensions appear to be approximately 800mm width
+### Primary Dimensions:
+- Panel width: 1000mm (left panels)
+- Panel width: 700mm (middle panels)
+- Panel width: 800mm (right panels)
+- Height: Appears to be consistent across panels, approximately 1400mm based on scale
 
 ## GEOMETRY
 
-The drawing consists of:
-- Multiple rectangular door panels and frames
-- Internal rectangular elements representing windows/glass
-- Square and rectangular cut-outs
-- Linear elements representing door trims
-- Display elements showing "QUEUE TRKT" (likely queue ticket displays)
-- Technical details for door mechanisms
+### Front Views:
+1. **Left Panel Set (1000mm width)**:
+   - "FRONT VIEW WITH DOORS SHOWN"
+   - Two large rectangular panels arranged vertically
+   - Upper and lower compartments with doors
+   - Door swing directions indicated
+
+2. **Middle Panel Set (700mm width)**:
+   - "FRONT VIEW WITH ENCLOSURE DOORS SHOWN"
+   - Equipment layout inside cabinets
+   - Square/rectangular openings
+   - Multiple door configurations
+
+3. **Right Panel Set (700mm width)**:
+   - "FRONT VIEW WITH DOORS REMOVED"
+   - Shows internal equipment layout
+   - Labels for "GUIDE TRAY" visible in multiple locations
+   - Equipment mounting positions
+
+4. **Side/Section Views**:
+   - "SIDE VIEW" and "SECTION 1" and "SECTION 2" 
+   - Shows depth and internal arrangement
+   - Mounting details and internal components
 
 ## TEXT/LABELS
 
-Main labels in the drawing:
-- "FRONT VIEW WITH DOORS SHOWING"
-- "FRONT VIEW WITH PRODUCT ROLL DOORS SHOWING"
+### Major Labels:
+- "FRONT VIEW WITH DOORS SHOWN"
+- "FRONT VIEW WITH ENCLOSURE DOORS SHOWN"
 - "FRONT VIEW WITH DOORS REMOVED"
 - "SIDE VIEW"
 - "SECTION 1"
 - "SECTION 2"
-- "WINDOW HOLDER"
-- "QUEUE TRKT" (appears multiple times)
-- "OPEN"
-- "DISPLAY UNIT"
-- "CONSTRUCTION NOTES" (with multiple numbered items below, partially readable)
+- "GUIDE TRAY" (appears multiple times)
+- "WINDOW HOLDER" (appears in several panels)
+- "CONSTRUCTION NOTES" (with numbered items below)
+- "V1" reference markers for view alignment
+
+### Equipment Labels:
+- Multiple equipment position indicators
+- "FLUSH CUT" notation
+- Color-coded text in red, green, cyan, and white
 
 ## DRAWING VIEWS
 
-The drawing contains:
-1. Three primary front elevation views showing different door states
-2. Side view representation
-3. Two section views (Section 1 and Section 2)
-4. Detail views labeled V1
-5. The drawing uses a dark background with white/colored line work typical of CAD drawings
-6. Color coding is used for different elements (red, blue, green, cyan, magenta)
+### View Organization:
+- Organized in a row of front elevations showing different door states
+- Section views showing internal arrangement
+- Scale appears to be 1:1 based on direct measurements
+- Drawing uses standard architectural/engineering conventions
+- Reference lines connect related views
 
-The drawing appears to be for a modular service counter or kiosk with various door configurations, display windows, and queue management elements.
+### Construction Notes:
+A boxed section at bottom contains numbered construction notes providing installation specifications and requirements for the assembly.
+
+This drawing appears to be created in AutoCAD or similar CAD software, with the characteristic dark background and light/colored line work typical of such systems.

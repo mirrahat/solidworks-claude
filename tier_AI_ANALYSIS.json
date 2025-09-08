@@ -1,0 +1,68 @@
+{
+  "ai": {
+    "drawing_type": "mechanical",
+    "3d_strategy": "extrusion",
+    "extrusion_height": 173.6434200965233,
+    "entity_priorities": {
+      "LINE": 10,
+      "CIRCLE": 9,
+      "ARC": 8,
+      "DIMENSION": 7,
+      "TEXT": 5,
+      "MTEXT": 4,
+      "INSERT": 6
+    },
+    "confidence": 0.85
+  },
+  "geometry_summary": {
+    "entity_counts": {
+      "MTEXT": 26,
+      "LINE": 421,
+      "DIMENSION": 12,
+      "TEXT": 39,
+      "INSERT": 35,
+      "CIRCLE": 159,
+      "ARC": 23
+    },
+    "layers": [
+      "0",
+      "PDF_Text",
+      "Simple Line",
+      "center line"
+    ],
+    "bounds": {
+      "min_x": 4287.356584281195,
+      "min_y": 4247.511871309806,
+      "max_x": 11801.18339603592,
+      "max_y": 8597.511871309805
+    },
+    "sample": [
+      {
+        "type": "MTEXT",
+        "layer": "PDF_Text"
+      },
+      {
+        "type": "MTEXT",
+        "layer": "PDF_Text"
+      },
+      {
+        "type": "MTEXT",
+        "layer": "PDF_Text"
+      },
+      {
+        "type": "MTEXT",
+        "layer": "PDF_Text"
+      },
+      {
+        "type": "MTEXT",
+        "layer": "PDF_Text"
+      },
+      {
+        "type": "MTEXT",
+        "layer": "PDF_Text"
+      }
+    ],
+    "height_default": 173.6434200965233
+  },
+  "chosen_height": 173.6434200965233
+}

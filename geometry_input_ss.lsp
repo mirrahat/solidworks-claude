@@ -1,236 +1,222 @@
-;;; Door System Generator
-;;; Author: Professional CAD Development
-;;; Version: 1.0
-;;; Description: Creates a parametric door system based on specifications
-;;;              from architectural drawings.
+;;; cabinet-enclosure.lsp
+;;; Cabinet and Enclosure Technical Drawing Generator
+;;; Recreates cabinet panel layouts with doors and equipment configurations
+;;; Created based on analyzed drawing data
+;;; Version 1.0
 
-(defun c:DoorSystem (/ old-error *error* base-point door-width door-height 
-                     panel-width window-width window-height display-height)
-  
-  ;; Error handler
+(defun c:CabinetLayout (/ *error* ss pt1 pt2 dims)
+  ;; Error handler function
   (defun *error* (msg)
-    (if (not (member msg '("Function cancelled" "quit / exit abort")))
+    (if (not (wcmatch (strcase msg) "*BREAK,*CANCEL*,*EXIT*"))
       (princ (strcat "\nError: " msg))
     )
-    (setvar "CMDECHO" 1)
-    (setvar "OSMODE" old-error)
+    (setvar "CMDECHO" cmde)
+    (setvar "OSMODE" osm)
+    (setvar "ORTHOMODE" orth)
     (princ)
   )
   
-  ;; Store system variables
-  (setq old-error (getvar "OSMODE"))
-  (setvar "CMDECHO" 0)
+  ;; Save current settings
+  (setq cmde (getvar "CMDECHO"))
+  (setq osm (getvar "OSMODE"))
+  (setq orth (getvar "ORTHOMODE"))
   
-  ;; Initialize parameters
-  (setq door-width 1000)
-  (setq door-height 2100)
-  (setq panel-width 800)
-  (setq window-width 700)
-  (setq window-height 800)
-  (setq display-height 250)
+  ;; Configure environment
+  (setvar "CMDECHO" 0)
+  (setvar "OSMODE" 0)
+  (setvar "ORTHOMODE" 1)
   
   ;; Create layers
-  (create-layers)
+  (create-cabinet-layers)
   
-  ;; Request insertion point
-  (setq base-point (getpoint "\nSpecify insertion point for door system: "))
-  
-  (if base-point
-    (progn
-      ;; Main drawing functions
-      (draw-front-view base-point)
-      (draw-front-view-doors-removed (list (+ (car base-point) (+ door-width 300)) (cadr base-point) 0))
-      (draw-side-view (list (+ (car base-point) (+ (* door-width 2) 600)) (cadr base-point) 0))
-      (draw-sections (list (car base-point) (- (cadr base-point) (+ door-height 200)) 0))
-      
-      ;; Add dimensions
-      (add-dimensions base-point)
-      
-      ;; Add text labels
-      (add-labels base-point)
-      
-      (princ "\nDoor system created successfully.")
-    )
-    (princ "\nOperation cancelled.")
+  ;; Get insertion point
+  (setq pt1 (getpoint "\nSelect insertion point for cabinet layout: "))
+  (if (null pt1)
+    (setq pt1 (list 0 0 0))
   )
   
-  ;; Restore system variables
-  (setvar "OSMODE" old-error)
+  ;; Define dimensions based on analysis
+  (setq dims (list
+              (cons 'panel_width_left 1000)
+              (cons 'panel_width_middle 700)
+              (cons 'panel_width_right 800)
+              (cons 'panel_height 1400)
+              (cons 'panel_depth 500)
+            ))
+  
+  ;; Draw cabinet layout
+  (draw-cabinet-layout pt1 dims)
+  
+  ;; Restore settings
+  (setvar "CMDECHO" cmde)
+  (setvar "OSMODE" osm)
+  (setvar "ORTHOMODE" orth)
+  
+  (princ "\nCabinet layout complete!")
   (princ)
 )
 
-;; Layer creation function
-(defun create-layers (/ layer-list layer)
-  (setq layer-list '(
-    ("DOOR-FRAME" 1)      ;; Red
-    ("DOOR-PANEL" 2)      ;; Yellow
-    ("GLASS" 4)           ;; Cyan
-    ("HARDWARE" 6)        ;; Magenta
-    ("DISPLAY" 3)         ;; Green
-    ("NOTES" 7)           ;; White
-    ("DIMENSIONS" 5)      ;; Blue
-    ("SECTION" 1)         ;; Red
-  ))
+(defun create-cabinet-layers ( / layers)
+  ;; Create necessary layers with appropriate colors
+  (setq layers
+    '(
+      ("C-DOOR-FRAME" 1)        ;; Red
+      ("C-DOOR-PANEL" 7)        ;; White
+      ("C-ENCLOSURE" 4)         ;; Cyan
+      ("C-EQUIPMENT" 3)         ;; Green
+      ("C-GUIDE-TRAY" 6)        ;; Magenta
+      ("C-SECTION" 2)           ;; Yellow
+      ("C-DIMENSION" 3)         ;; Green
+      ("C-TEXT" 7)              ;; White
+      ("C-HIDDEN" 5)            ;; Blue
+     )
+  )
   
-  (foreach layer layer-list
-    (if (not (tblsearch "LAYER" (car layer)))
+  ;; Create each layer if it doesn't exist
+  (foreach layer layers
+    (if (null (tblsearch "LAYER" (car layer)))
       (progn
-        (command "-LAYER" "N" (car layer) "C" (cadr layer) (car layer) "")
+        (command "_LAYER" "_N" (car layer) "_C" (cadr layer) (car layer) "")
       )
     )
   )
 )
 
-;; Draw front view with doors
-(defun draw-front-view (base-point / p1 p2 center)
-  ;; Set current layer
-  (command "-LAYER" "S" "DOOR-FRAME" "")
+(defun draw-cabinet-layout (origin dims / width1 width2 width3 height depth
+                           curr-x curr-y door-offset panel-x panel-y)
+  ;; Extract dimensions
+  (setq width1 (cdr (assoc 'panel_width_left dims)))
+  (setq width2 (cdr (assoc 'panel_width_middle dims)))
+  (setq width3 (cdr (assoc 'panel_width_right dims)))
+  (setq height (cdr (assoc 'panel_height dims)))
+  (setq depth (cdr (assoc 'panel_depth dims)))
   
-  ;; Draw main frame
-  (command "-RECTANG" 
-    base-point 
-    (list (+ (car base-point) door-width) (+ (cadr base-point) door-height))
-  )
+  ;; Set initial coordinates
+  (setq curr-x (car origin))
+  (setq curr-y (cadr origin))
+  (setq door-offset 40)  ;; Offset for door panels
   
-  ;; Draw door panel
-  (command "-LAYER" "S" "DOOR-PANEL" "")
-  (setq p1 (list (+ (car base-point) 50) (+ (cadr base-point) 50)))
-  (setq p2 (list (+ (car base-point) panel-width) (+ (cadr base-point) door-height -50)))
-  (command "-RECTANG" p1 p2)
+  ;; Draw left panel (1000mm) - "FRONT VIEW WITH DOORS SHOWN"
+  (setlayer "C-ENCLOSURE")
+  (setq panel-x curr-x)
+  (setq panel-y curr-y)
+  (command "_RECTANGLE" 
+           (list panel-x panel-y 0) 
+           (list (+ panel-x width1) (+ panel-y height) 0))
   
-  ;; Draw window
-  (command "-LAYER" "S" "GLASS" "")
-  (setq p1 (list (+ (car base-point) 100) (+ (cadr base-point) 400)))
-  (setq p2 (list (+ (car base-point) window-width) (+ (cadr base-point) 400 window-height)))
-  (command "-RECTANG" p1 p2)
+  ;; Draw door frames
+  (setlayer "C-DOOR-FRAME")
+  ;; Upper door
+  (command "_RECTANGLE" 
+           (list (+ panel-x door-offset) (+ panel-y (/ height 2) 20) 0) 
+           (list (+ panel-x width1 (- door-offset)) (+ panel-y height (- door-offset)) 0))
+  ;; Lower door
+  (command "_RECTANGLE" 
+           (list (+ panel-x door-offset) (+ panel-y door-offset) 0) 
+           (list (+ panel-x width1 (- door-offset)) (+ panel-y (/ height 2) (- 20)) 0))
   
-  ;; Draw display unit
-  (command "-LAYER" "S" "DISPLAY" "")
-  (setq p1 (list (+ (car base-point) 150) (+ (cadr base-point) 1600)))
-  (setq p2 (list (+ (car base-point) 350) (+ (cadr base-point) 1600 display-height)))
-  (command "-RECTANG" p1 p2)
+  ;; Draw door swing indicators
+  (command "_LINE" 
+           (list (+ panel-x door-offset) (+ panel-y (/ height 2) 20) 0)
+           (list (+ panel-x door-offset 80) (+ panel-y (/ height 2) 100) 0)
+           "")
+  (command "_LINE" 
+           (list (+ panel-x door-offset) (+ panel-y (/ height 2) (- 20)) 0)
+           (list (+ panel-x door-offset 80) (+ panel-y (/ height 2) (- 100)) 0)
+           "")
   
-  ;; Draw hardware
-  (command "-LAYER" "S" "HARDWARE" "")
-  (setq center (list (+ (car base-point) panel-width -20) (+ (cadr base-point) door-height / 2)))
-  (command "-CIRCLE" center 15)
-)
-
-;; Draw front view with doors removed
-(defun draw-front-view-doors-removed (base-point / p1 p2)
-  ;; Set current layer
-  (command "-LAYER" "S" "DOOR-FRAME" "")
+  ;; Add "FRONT VIEW WITH DOORS SHOWN" label
+  (setlayer "C-TEXT")
+  (command "_TEXT" "J" "MC" 
+           (list (+ panel-x (/ width1 2)) (+ panel-y height 50) 0) 
+           30 0 "FRONT VIEW WITH DOORS SHOWN")
   
-  ;; Draw main frame
-  (command "-RECTANG" 
-    base-point 
-    (list (+ (car base-point) door-width) (+ (cadr base-point) door-height))
-  )
+  ;; Update current x position for next panel
+  (setq curr-x (+ curr-x width1 100))
   
-  ;; Draw window frame
-  (command "-LAYER" "S" "GLASS" "")
-  (setq p1 (list (+ (car base-point) 100) (+ (cadr base-point) 400)))
-  (setq p2 (list (+ (car base-point) window-width) (+ (cadr base-point) 400 window-height)))
-  (command "-RECTANG" p1 p2)
+  ;; Draw middle panel (700mm) - "FRONT VIEW WITH ENCLOSURE DOORS SHOWN"
+  (setlayer "C-ENCLOSURE")
+  (setq panel-x curr-x)
+  (setq panel-y curr-y)
+  (command "_RECTANGLE" 
+           (list panel-x panel-y 0) 
+           (list (+ panel-x width2) (+ panel-y height) 0))
   
-  ;; Draw display unit
-  (command "-LAYER" "S" "DISPLAY" "")
-  (setq p1 (list (+ (car base-point) 150) (+ (cadr base-point) 1600)))
-  (setq p2 (list (+ (car base-point) 350) (+ (cadr base-point) 1600 display-height)))
-  (command "-RECTANG" p1 p2)
+  ;; Draw enclosure doors
+  (setlayer "C-DOOR-PANEL")
+  ;; Upper enclosure doors
+  (command "_RECTANGLE" 
+           (list (+ panel-x door-offset) (+ panel-y (/ height 2) 20) 0) 
+           (list (+ panel-x (/ width2 2) (- 10)) (+ panel-y height (- door-offset)) 0))
+  (command "_RECTANGLE" 
+           (list (+ panel-x (/ width2 2) 10) (+ panel-y (/ height 2) 20) 0) 
+           (list (+ panel-x width2 (- door-offset)) (+ panel-y height (- door-offset)) 0))
   
-  ;; Draw queue ticket text
-  (command "-LAYER" "S" "NOTES" "")
-  (setq p1 (list (+ (car base-point) 400) (+ (cadr base-point) 1700)))
-  (command "-TEXT" "J" "L" p1 100 0 "QUEUE TRKT")
-)
-
-;; Draw side view
-(defun draw-side-view (base-point / p1 p2)
-  ;; Set current layer
-  (command "-LAYER" "S" "DOOR-FRAME" "")
+  ;; Lower enclosure doors
+  (command "_RECTANGLE" 
+           (list (+ panel-x door-offset) (+ panel-y door-offset) 0) 
+           (list (+ panel-x (/ width2 2) (- 10)) (+ panel-y (/ height 2) (- 20)) 0))
+  (command "_RECTANGLE" 
+           (list (+ panel-x (/ width2 2) 10) (+ panel-y door-offset) 0) 
+           (list (+ panel-x width2 (- door-offset)) (+ panel-y (/ height 2) (- 20)) 0))
   
-  ;; Draw frame outline
-  (command "-RECTANG" 
-    base-point 
-    (list (+ (car base-point) 300) (+ (cadr base-point) door-height))
-  )
+  ;; Add equipment placeholders
+  (setlayer "C-EQUIPMENT")
+  (command "_RECTANGLE" 
+           (list (+ panel-x 100) (+ panel-y 200) 0) 
+           (list (+ panel-x 200) (+ panel-y 300) 0))
+  (command "_RECTANGLE" 
+           (list (+ panel-x 400) (+ panel-y 200) 0) 
+           (list (+ panel-x 500) (+ panel-y 300) 0))
+  (command "_RECTANGLE" 
+           (list (+ panel-x 100) (+ panel-y 800) 0) 
+           (list (+ panel-x 200) (+ panel-y 900) 0))
+  (command "_RECTANGLE" 
+           (list (+ panel-x 400) (+ panel-y 800) 0) 
+           (list (+ panel-x 500) (+ panel-y 900) 0))
   
-  ;; Draw door panel edge
-  (command "-LAYER" "S" "DOOR-PANEL" "")
-  (setq p1 (list (+ (car base-point) 50) (+ (cadr base-point) 50)))
-  (setq p2 (list (+ (car base-point) 100) (+ (cadr base-point) door-height -50)))
-  (command "-RECTANG" p1 p2)
+  ;; Add "FRONT VIEW WITH ENCLOSURE DOORS SHOWN" label
+  (setlayer "C-TEXT")
+  (command "_TEXT" "J" "MC" 
+           (list (+ panel-x (/ width2 2)) (+ panel-y height 50) 0) 
+           30 0 "FRONT VIEW WITH ENCLOSURE DOORS SHOWN")
   
-  ;; Draw window edge
-  (command "-LAYER" "S" "GLASS" "")
-  (setq p1 (list (+ (car base-point) 150) (+ (cadr base-point) 400)))
-  (setq p2 (list (+ (car base-point) 200) (+ (cadr base-point) 400 window-height)))
-  (command "-RECTANG" p1 p2)
-)
-
-;; Draw sections
-(defun draw-sections (base-point / p1 p2 section-width)
-  (setq section-width 800)
+  ;; Update current x position for next panel
+  (setq curr-x (+ curr-x width2 100))
   
-  ;; Set current layer
-  (command "-LAYER" "S" "SECTION" "")
+  ;; Draw right panel (800mm) - "FRONT VIEW WITH DOORS REMOVED"
+  (setlayer "C-ENCLOSURE")
+  (setq panel-x curr-x)
+  (setq panel-y curr-y)
+  (command "_RECTANGLE" 
+           (list panel-x panel-y 0) 
+           (list (+ panel-x width3) (+ panel-y height) 0))
   
-  ;; Section 1
-  (setq p1 base-point)
-  (setq p2 (list (+ (car base-point) section-width) (+ (cadr base-point) 400)))
-  (command "-RECTANG" p1 p2)
+  ;; Add guide trays
+  (setlayer "C-GUIDE-TRAY")
+  (command "_RECTANGLE" 
+           (list (+ panel-x 100) (+ panel-y 350) 0) 
+           (list (+ panel-x 700) (+ panel-y 390) 0))
+  (command "_RECTANGLE" 
+           (list (+ panel-x 100) (+ panel-y 650) 0) 
+           (list (+ panel-x 700) (+ panel-y 690) 0))
+  (command "_RECTANGLE" 
+           (list (+ panel-x 100) (+ panel-y 950) 0) 
+           (list (+ panel-x 700) (+ panel-y 990) 0))
   
-  ;; Section 2
-  (setq p1 (list (+ (car base-point) section-width 200) (cadr base-point)))
-  (setq p2 (list (+ (car p1) section-width) (+ (cadr base-point) 400)))
-  (command "-RECTANG" p1 p2)
+  ;; Add "GUIDE TRAY" labels
+  (setlayer "C-TEXT")
+  (command "_TEXT" "J" "MC" 
+           (list (+ panel-x 400) (+ panel-y 370) 0) 
+           20 0 "GUIDE TRAY")
+  (command "_TEXT" "J" "MC" 
+           (list (+ panel-x 400) (+ panel-y 670) 0) 
+           20 0 "GUIDE TRAY")
+  (command "_TEXT" "J" "MC" 
+           (list (+ panel-x 400) (+ panel-y 970) 0) 
+           20 0 "GUIDE TRAY")
   
-  ;; Add detail components to sections
-  (command "-LAYER" "S" "HARDWARE" "")
-  
-  ;; Window holder in section 1
-  (setq p1 (list (+ (car base-point) 100) (+ (cadr base-point) 150)))
-  (setq p2 (list (+ (car base-point) 200) (+ (cadr base-point) 200)))
-  (command "-RECTANG" p1 p2)
-  
-  ;; Display unit in section 2
-  (setq p1 (list (+ (car base-point) section-width 250) (+ (cadr base-point) 150)))
-  (setq p2 (list (+ (car base-point) section-width 350) (+ (cadr base-point) 250)))
-  (command "-RECTANG" p1 p2)
-)
-
-;; Add dimensions
-(defun add-dimensions (base-point)
-  ;; Set current layer
-  (command "-LAYER" "S" "DIMENSIONS" "")
-  
-  ;; Width dimension
-  (command "-DIMLINEAR" 
-    base-point 
-    (list (+ (car base-point) door-width) (cadr base-point)) 
-    (list (+ (car base-point) door-width / 2) (- (cadr base-point) 100)) 
-    (strcat (rtos door-width 2 0) "mm")
-  )
-  
-  ;; Height dimension
-  (command "-DIMLINEAR" 
-    base-point 
-    (list (car base-point) (+ (cadr base-point) door-height)) 
-    (list (- (car base-point) 100) (+ (cadr base-point) door-height / 2)) 
-    (strcat (rtos door-height 2 0) "mm")
-  )
-  
-  ;; Window width
-  (command "-DIMLINEAR" 
-    (list (+ (car base-point) 100) (+ (cadr base-point) 400)) 
-    (list (+ (car base-point) window-width) (+ (cadr base-point) 400)) 
-    (list (+ (car base-point) window-width / 2 + 100) (+ (cadr base-point) 350)) 
-    (strcat (rtos window-width 2 0) "mm")
-  )
-)
-
-;; Add text labels
-(defun add-labels (base-point)
-  ;; Set current layer
-  (comman
+  ;; Add "FRONT VIEW WITH DOORS REMOVED" label
+  (command "_TEXT" "J" "MC" 
+           (list (+ panel-x (/ width3 2)) (+ panel-y height 50) 0) 
+           30 0 "FRONT VIEW WITH DOORS REMOVED

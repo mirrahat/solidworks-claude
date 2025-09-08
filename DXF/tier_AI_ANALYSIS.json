@@ -1,0 +1,23 @@
+{
+  "drawing_type": "mechanical_part",
+  "3d_strategy": "extrusion",
+  "extrusion_height": 10.0,
+  "revolution_axis": "Z",
+  "material_suggestions": [
+    "Steel",
+    "Aluminum"
+  ],
+  "special_instructions": [],
+  "entity_priorities": {
+    "CIRCLE": 9,
+    "POLYLINE": 8,
+    "LINE": 6
+  },
+  "layer_functions": {
+    "0": "main_geometry"
+  },
+  "quality_settings": {
+    "mesh_density": "medium"
+  },
+  "confidence": 0.6
+}

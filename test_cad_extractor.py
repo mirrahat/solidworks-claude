@@ -1,586 +1,349 @@
-import cv2
-import numpy as np
-import json
+#!/usr/bin/env python3
+# img2cabinet_lsp.py
+# Usage:
+#   pip install anthropic python-dotenv pillow
+#   setx ANTHROPIC_API_KEY "sk-ant-..."   # Windows (or export on Mac/Linux)
+#   python img2cabinet_lsp.py input.jpg -o GENERATE3DCABINET_from_image.lsp
+
+import argparse
 import base64
-import anthropic
+import io
+import json
 import os
-import sys
-from pathlib import Path
-from typing import Dict, List, Any
-import time
+from typing import Any, Dict, Tuple
 
 from dotenv import load_dotenv
-load_dotenv()  # <--- NEW
+from PIL import Image
+import anthropic
 
-class CADGeometryExtractor:
-    def __init__(self, image_path: str, api_key: str = None):
-        self.image_path = image_path
-        self.image = None
-        self.api_key = api_key or os.getenv('ANTHROPIC_API_KEY')
-        self.client = None
-        self.results = {}
-        
-        # Initialize Anthropic client
-        if self.api_key:
-            self.client = anthropic.Anthropic(api_key=self.api_key)
-        else:
-            print("No API key found. Set ANTHROPIC_API_KEY environment variable")
-            
-    def check_requirements(self):
-        """Check if all requirements are met"""
-        print("🔍 Checking requirements...")
-        
-        # Check if image exists
-        if not os.path.exists(self.image_path):
-            print(f" Image file not found: {self.image_path}")
-            return False
-            
-        # Check API key
-        if not self.api_key:
-            print("API key not found. Please set ANTHROPIC_API_KEY environment variable")
-            return False
-            
-        # Check if image can be loaded
-        test_image = cv2.imread(self.image_path)
-        if test_image is None:
-            print(f"❌ Cannot load image: {self.image_path}")
-            print("   Supported formats: PNG, JPG, JPEG, BMP, TIFF")
-            return False
-            
-        print("✅ All requirements met!")
-        return True
-    
-    def encode_image_to_base64(self) -> str:
-        """Convert image to base64 for Claude API"""
-        try:
-            with open(self.image_path, "rb") as image_file:
-                return base64.b64encode(image_file.read()).decode('utf-8')
-        except Exception as e:
-            print(f"❌ Error encoding image: {e}")
-            return None
-    
-    def test_api_connection(self):
-        """Test if API connection works"""
-        print("🔌 Testing API connection...")
-        try:
-            response = self.client.messages.create(
-                model="claude-3-7-sonnet-latest",
-                max_tokens=50,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": "Hello! Can you respond with just 'API connection successful'?"
-                    }
-                ]
-            )
-            print("✅ API connection successful!")
-            return True
-        except Exception as e:
-            print(f"❌ API connection failed: {e}")
-            return False
-    
-    def extract_basic_geometry(self):
-        """Basic computer vision extraction"""
-        print("📐 Extracting basic geometry with computer vision...")
-        
-        # Load and preprocess image
-        self.image = cv2.imread(self.image_path)
-        gray = cv2.cvtColor(self.image, cv2.COLOR_BGR2GRAY)
-        
-        # Edge detection
-        edges = cv2.Canny(gray, 50, 150, apertureSize=3)
-        
-        # Find rectangles
-        contours, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        
-        rectangles = []
-        for contour in contours:
-            epsilon = 0.02 * cv2.arcLength(contour, True)
-            approx = cv2.approxPolyDP(contour, epsilon, True)
-            
-            if len(approx) == 4:
-                x, y, w, h = cv2.boundingRect(approx)
-                if w > 50 and h > 50:  # Filter small rectangles
-                    rectangles.append({
-                        'x': int(x), 'y': int(y), 
-                        'width': int(w), 'height': int(h),
-                        'area': int(w * h)
-                    })
-        
-        # Find lines
-        lines = cv2.HoughLinesP(edges, 1, np.pi/180, threshold=100, 
-                               minLineLength=50, maxLineGap=10)
-        
-        line_segments = []
-        if lines is not None:
-            for line in lines[:20]:  # Top 20 lines
-                x1, y1, x2, y2 = line[0]
-                length = np.sqrt((x2-x1)**2 + (y2-y1)**2)
-                line_segments.append({
-                    'start': [int(x1), int(y1)],
-                    'end': [int(x2), int(y2)],
-                    'length': float(length)
-                })
-        
-        self.results['basic_extraction'] = {
-            'image_size': {'width': self.image.shape[1], 'height': self.image.shape[0]},
-            'rectangles': sorted(rectangles, key=lambda r: r['area'], reverse=True)[:10],
-            'lines': sorted(line_segments, key=lambda l: l['length'], reverse=True)[:15]
-        }
-        
-        print(f"✅ Found {len(rectangles)} rectangles, {len(line_segments)} lines")
-        return True
-    
-    def analyze_with_claude(self):
-        """Advanced analysis with Claude Vision"""
-        print("🧠 Analyzing with Claude Vision (this may take 30-60 seconds)...")
-        
-        image_base64 = self.encode_image_to_base64()
-        if not image_base64:
-            return False
-        
-        prompt = """
-Analyze this CAD/technical drawing and extract detailed geometry information.
+# ---------------- Config ----------------
+MODEL_NAME = "claude-3-7-sonnet-latest"
+MAX_TOKENS = 4000
+TEMPERATURE = 0.2
+# ----------------------------------------
 
-Please provide:
+SCHEMA_PROMPT = """You are a CAD vision-to-code expert.
+Given a single cabinet elevation image, infer a structured plan for a 3D cabinet.
 
-1. **MAIN ELEMENTS**: Identify key architectural/engineering elements
-   - Door panels, frames, windows, structural elements
-   - Approximate coordinates and dimensions
+RULES:
+- Return ONLY JSON. No prose, no code fences, no commentary.
+- Units: millimetres. Origin (x=0,y=0,z=0) at left-front-bottom.
+  +x: right (width), +y: toward back (depth), +z: up.
+- Default thickness=18, depth=600 if unknown.
+- Doors/drawers: provide front bounding boxes at face (y≈0..20). Drawers have state {"open"|"closed"} and "open_pull" (mm toward -Y when open).
+- Use these drawer layer names if colors are implied: RED-DRAWERS, BLUE-DRAWERS, GREEN-DRAWERS, CYAN-DRAWERS, MAGENTA-DRAWERS, YELLOW-DRAWERS, ORANGE-AREAS, YELLOW-AREAS, VIOLET-AREAS, DARK-BLUE.
+- Add visible vertical/horizontal divider plates.
 
-2. **DIMENSIONS**: Extract visible measurements
-   - Read dimension values and labels
-   - Identify what each dimension measures
-
-3. **GEOMETRY**: Precise geometric elements
-   - Rectangles, lines, arcs, circles
-   - Coordinate locations and sizes
-
-4. **TEXT/LABELS**: All visible text
-   - Dimensions, labels, notes, specifications
-
-5. **DRAWING VIEWS**: Different views/projections
-   - Front view, side view, section views
-   - Scale and orientation
-
-Return your analysis as structured text that can be converted to CAD geometry.
-Focus on extracting precise, usable coordinate and dimension data.
+JSON SCHEMA (example structure, values may differ):
+{
+  "units": "mm",
+  "thickness": 18.0,
+  "height": 2100.0,
+  "depth": 600.0,
+  "cabinets": [
+    {
+      "x": 0.0,
+      "width": 1600.0,
+      "height": 2100.0,
+      "depth": 600.0,
+      "dividers": [
+        {"type":"vertical","x0":800.0,"z0":0.0,"z1":2100.0,"thickness":18.0},
+        {"type":"horizontal","z0":700.0,"x0":0.0,"x1":1600.0,"thickness":18.0}
+      ],
+      "drawers": [
+        {"x":818.0,"y_front":0.0,"z":18.0,"width":764.0,"height":525.0,"depth":600.0,"state":"closed","open_pull":0,"layer":"RED-DRAWERS"},
+        {"x":818.0,"y_front":0.0,"z":1068.0,"width":764.0,"height":525.0,"depth":600.0,"state":"open","open_pull":150,"layer":"BLUE-DRAWERS"}
+      ],
+      "doors": [
+        {"x":0.0,"y_front":0.0,"z":1068.0,"width":782.0,"height":1032.0,"thickness":20.0,"state":"closed","hinge":"right"}
+      ]
+    }
+  ]
+}
+Return ONLY JSON.
 """
 
-        try:
-            start_time = time.time()
-            
-            response = self.client.messages.create(
-                model="claude-3-7-sonnet-latest",  # Best model for vision
-                max_tokens=4000,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": [
-                            {
-                                "type": "image",
-                                "source": {
-                                    "type": "base64",
-                                    "media_type": "image/jpeg",
-                                    "data": image_base64
-                                }
-                            },
-                            {
-                                "type": "text",
-                                "text": prompt
-                            }
-                        ]
-                    }
-                ]
-            )
-            
-            analysis_time = time.time() - start_time
-            analysis_text = response.content[0].text
-            
-            self.results['claude_analysis'] = {
-                'analysis': analysis_text,
-                'processing_time': f"{analysis_time:.1f} seconds",
-                'tokens_used': len(analysis_text.split()) * 1.3  # Rough estimate
-            }
-            
-            print(f"✅ Claude analysis completed in {analysis_time:.1f} seconds")
-            return True
-            
-        except Exception as e:
-            print(f"❌ Claude analysis failed: {e}")
-            return False
-    
-    def generate_autolisp_code(self):
-        """Generate AutoLISP code from analysis"""
-        if 'claude_analysis' not in self.results:
-            print("⚠️  No Claude analysis found, using basic extraction")
-            return self.generate_basic_autolisp()
-        
-        print("🛠️  Generating AutoLISP code with Claude...")
-        
-        analysis = self.results['claude_analysis']['analysis']
-        basic_data = self.results.get('basic_extraction', {})
-        
-        prompt = f"""
-Generate professional AutoLISP code based on this CAD analysis and geometry data:
+# --------- Utilities: image + JSON extraction ---------
+def image_to_base64_png(path: str) -> Tuple[str, str]:
+    with Image.open(path) as im:
+        im = im.convert("RGBA") if im.mode in ("P", "LA") else im.convert("RGB")
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        data = base64.b64encode(buf.getvalue()).decode("utf-8")
+    return data, "image/png"
 
-CLAUDE ANALYSIS:
-{analysis}
+def extract_json(text: str) -> Dict[str, Any]:
+    """Robustly extract JSON from Claude responses that may include fences or extra text."""
+    t = text.strip()
 
-BASIC GEOMETRY DATA:
-{json.dumps(basic_data, indent=2)}
-
-Create AutoLISP code that:
-
-1. **RECREATES THE GEOMETRY**: Draw the main elements accurately
-2. **USES PROPER LAYERS**: Create appropriate layers for different elements
-3. **INCLUDES DIMENSIONS**: Add dimension annotations where identified
-4. **IS WELL-STRUCTURED**: Professional, commented code
-5. **IS READY TO USE**: Can be loaded directly in AutoCAD
-
-Generate complete, working AutoLISP code with:
-- Main loading function
-- Layer creation
-- Geometry drawing commands
-- Error handling
-- User feedback
-
-Make it production-ready and well-documented.
-"""
-
-        try:
-            response = self.client.messages.create(
-                model="claude-3-7-sonnet-latest",
-                max_tokens=3000,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": prompt
-                    }
-                ]
-            )
-            
-            lsp_code = response.content[0].text
-            
-            # Clean up the code (remove markdown formatting if present)
-            if "```lisp" in lsp_code:
-                lsp_code = lsp_code.split("```lisp")[1].split("```")[0]
-            elif "```" in lsp_code:
-                lsp_code = lsp_code.split("```")[1].split("```")[0]
-            
-            self.results['autolisp_code'] = lsp_code.strip()
-            
-            print("✅ AutoLISP code generated")
-            return True
-            
-        except Exception as e:
-            print(f"❌ AutoLISP generation failed: {e}")
-            return False
-    
-    def generate_basic_autolisp(self):
-        """Generate basic AutoLISP from computer vision only"""
-        print("🛠️  Generating basic AutoLISP code...")
-        
-        basic_data = self.results.get('basic_extraction', {})
-        rectangles = basic_data.get('rectangles', [])
-        lines = basic_data.get('lines', [])
-        
-        lsp_code = """;; Auto-generated AutoLISP from CAD Geometry Extractor
-;; Basic extraction - computer vision only
-
-(defun c:load-extracted-geometry ()
-  (princ "\\nLoading extracted geometry...")
-  
-  ;; Create layers
-  (command "LAYER" "M" "CAD-RECTANGLES" "C" "2" "" "")
-  (command "LAYER" "M" "CAD-LINES" "C" "1" "" "")
-  
-  ;; Draw rectangles as polylines
-  (setq layer-current (getvar "CLAYER"))
-  (setvar "CLAYER" "CAD-RECTANGLES")
-  
-"""
-        
-        # Add rectangles
-        for i, rect in enumerate(rectangles[:10]):
-            x, y, w, h = rect['x'], rect['y'], rect['width'], rect['height']
-            lsp_code += f"""  ;; Rectangle {i+1} - Area: {rect['area']}
-  (command "PLINE" 
-           (list {x} {y}) 
-           (list {x+w} {y}) 
-           (list {x+w} {y+h}) 
-           (list {x} {y+h}) 
-           "C")
-"""
-        
-        # Add major lines
-        lsp_code += f"""
-  ;; Draw major lines
-  (setvar "CLAYER" "CAD-LINES")
-"""
-        
-        for i, line in enumerate(lines[:10]):
-            x1, y1 = line['start']
-            x2, y2 = line['end']
-            lsp_code += f"""  (command "LINE" (list {x1} {y1}) (list {x2} {y2}) "")
-"""
-        
-        lsp_code += """
-  ;; Restore layer
-  (setvar "CLAYER" layer-current)
-  
-  (princ "\\nGeometry loaded successfully!")
-  (princ "\\nFound """ + str(len(rectangles)) + """ rectangles and """ + str(len(lines)) + """ lines")
-  (princ)
-)
-
-;; Auto-execute
-(c:load-extracted-geometry)
-"""
-        
-        self.results['autolisp_code'] = lsp_code
-        print("✅ Basic AutoLISP code generated")
-        return True
-    
-    def save_results(self):
-        """Save all results to files"""
-        print("💾 Saving results...")
-        
-        base_name = Path(self.image_path).stem
-        
-        # Save Claude analysis
-        if 'claude_analysis' in self.results:
-            with open(f"analysis_{base_name}.txt", 'w', encoding='utf-8') as f:
-                f.write(self.results['claude_analysis']['analysis'])
-            print(f"✅ Analysis saved: analysis_{base_name}.txt")
-        
-        # Save AutoLISP code
-        if 'autolisp_code' in self.results:
-            with open(f"geometry_{base_name}.lsp", 'w', encoding='utf-8') as f:
-                f.write(self.results['autolisp_code'])
-            print(f"✅ AutoLISP saved: geometry_{base_name}.lsp")
-        
-        # Save basic geometry data
-        if 'basic_extraction' in self.results:
-            with open(f"geometry_data_{base_name}.json", 'w', encoding='utf-8') as f:
-                json.dump(self.results['basic_extraction'], f, indent=2)
-            print(f"✅ Geometry data saved: geometry_data_{base_name}.json")
-        
-        # Create summary report
-        summary = f"""# CAD Geometry Extraction Report
-
-## Source Image
-File: {self.image_path}
-Processed: {time.strftime('%Y-%m-%d %H:%M:%S')}
-
-## Results Summary
-"""
-        
-        if 'basic_extraction' in self.results:
-            basic = self.results['basic_extraction']
-            summary += f"""
-### Basic Extraction (Computer Vision)
-- Image Size: {basic['image_size']['width']} x {basic['image_size']['height']} pixels
-- Rectangles Found: {len(basic['rectangles'])}
-- Lines Found: {len(basic['lines'])}
-"""
-        
-        if 'claude_analysis' in self.results:
-            claude = self.results['claude_analysis']
-            summary += f"""
-### Claude Analysis (AI Vision)
-- Processing Time: {claude['processing_time']}
-- Estimated Tokens Used: ~{claude.get('tokens_used', 'Unknown')}
-- Advanced Analysis: ✅ Completed
-"""
-        
-        summary += f"""
-## Generated Files
-- `analysis_{base_name}.txt` - Detailed AI analysis
-- `geometry_{base_name}.lsp` - AutoLISP file for AutoCAD
-- `geometry_data_{base_name}.json` - Raw geometry data
-- `report_{base_name}.md` - This summary report
-
-## Usage
-1. Load LSP file in AutoCAD: (load "geometry_{base_name}.lsp")
-2. Run the geometry loading function
-3. Check layers: CAD-RECTANGLES, CAD-LINES
-
-## Cost Estimate
-Estimated API cost for this extraction: $0.30 - $0.80 USD
-"""
-        
-        with open(f"report_{base_name}.md", 'w', encoding='utf-8') as f:
-            f.write(summary)
-        print(f"✅ Report saved: report_{base_name}.md")
-    
-    def create_visualization(self):
-        """Create visual output showing detected geometry"""
-        if self.image is None:
-            return
-        
-        print("🎨 Creating visualization...")
-        
-        vis_image = self.image.copy()
-        basic_data = self.results.get('basic_extraction', {})
-        
-        # Draw rectangles in green
-        for rect in basic_data.get('rectangles', []):
-            x, y, w, h = rect['x'], rect['y'], rect['width'], rect['height']
-            cv2.rectangle(vis_image, (x, y), (x+w, y+h), (0, 255, 0), 3)
-            cv2.putText(vis_image, f"A:{rect['area']}", (x, y-10), 
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
-        
-        # Draw lines in blue
-        for line in basic_data.get('lines', []):
-            x1, y1 = line['start']
-            x2, y2 = line['end']
-            cv2.line(vis_image, (x1, y1), (x2, y2), (255, 0, 0), 2)
-        
-        base_name = Path(self.image_path).stem
-        output_path = f"visualization_{base_name}.jpg"
-        cv2.imwrite(output_path, vis_image)
-        print(f"✅ Visualization saved: {output_path}")
-    
-    def run_complete_extraction(self):
-        """Run the complete extraction process"""
-        print("🚀 Starting Complete CAD Geometry Extraction")
-        print("=" * 60)
-        
-        # Check requirements
-        if not self.check_requirements():
-            return False
-        
-        # Test API if available
-        if self.client:
-            if not self.test_api_connection():
-                print("⚠️  Continuing with basic extraction only...")
-        
-        # Extract basic geometry
-        if not self.extract_basic_geometry():
-            print("❌ Basic extraction failed")
-            return False
-        
-        # Try Claude analysis if API is available
-        if self.client:
-            self.analyze_with_claude()
-        else:
-            print("⚠️  No API key - skipping Claude analysis")
-        
-        # Generate AutoLISP code
-        if not self.generate_autolisp_code():
-            print("❌ AutoLISP generation failed")
-            return False
-        
-        # Save results
-        self.save_results()
-        
-        # Create visualization
-        self.create_visualization()
-        
-        # Print summary
-        self.print_summary()
-        
-        return True
-    
-    def print_summary(self):
-        """Print final summary"""
-        print("\n" + "=" * 60)
-        print("🎉 EXTRACTION COMPLETED SUCCESSFULLY!")
-        print("=" * 60)
-        
-        basic = self.results.get('basic_extraction', {})
-        if basic:
-            print(f"📊 Geometry Found:")
-            print(f"   • Rectangles: {len(basic.get('rectangles', []))}")
-            print(f"   • Lines: {len(basic.get('lines', []))}")
-        
-        if 'claude_analysis' in self.results:
-            claude = self.results['claude_analysis']
-            print(f"🧠 AI Analysis: ✅ Completed in {claude.get('processing_time', 'Unknown')}")
-            print(f"💰 Estimated Cost: ~$0.30-0.80 USD")
-        else:
-            print("🧠 AI Analysis: ⚠️ Skipped (no API key)")
-            print("💰 Cost: $0.00 (basic extraction only)")
-        
-        print(f"\n📁 Files Generated:")
-        base_name = Path(self.image_path).stem
-        print(f"   • geometry_{base_name}.lsp (AutoLISP file)")
-        print(f"   • analysis_{base_name}.txt (AI analysis)")
-        print(f"   • geometry_data_{base_name}.json (raw data)")
-        print(f"   • visualization_{base_name}.jpg (visual result)")
-        print(f"   • report_{base_name}.md (summary report)")
-        
-        print(f"\n🎯 Next Steps:")
-        print(f"   1. Load LSP file in AutoCAD: (load \"geometry_{base_name}.lsp\")")
-        print(f"   2. Check the visualization to see what was detected")
-        print(f"   3. Review the analysis file for detailed insights")
-        
-        print("=" * 60)
-
-
-def main():
-    """Main function to run the extractor"""
-    print("🎯 CAD Geometry Extractor - Complete Test")
-    print("Ready to process your DWG/CAD images!")
-    print("=" * 50)
-    
-    # Configuration - Update these paths
-    IMAGE_PATH = "input_ss.jpg"  # ← CHANGE THIS to your image file
-    API_KEY = None  # Will use ANTHROPIC_API_KEY environment variable
-    
-    # Alternative: specify API key directly (less secure)
-    # API_KEY = "sk-ant-api-your-key-here"
-    
-    # Check if image path needs to be updated
-    if IMAGE_PATH == "input_ss.jpg":
-        print("⚠️  Please update IMAGE_PATH to point to your actual CAD image file")
-        print("   Supported formats: PNG, JPG, JPEG, BMP, TIFF")
-        print("   Example: IMAGE_PATH = 'my_door_drawing.jpg'")
-        
-        # Try to find common CAD image files in current directory
-        common_extensions = ['.jpg', '.jpg', '.jpeg', '.bmp', '.tiff']
-        current_dir = Path('.')
-        cad_files = []
-        
-        for ext in common_extensions:
-            cad_files.extend(list(current_dir.glob(f"*{ext}")))
-            cad_files.extend(list(current_dir.glob(f"*{ext.upper()}")))
-        
-        if cad_files:
-            print(f"\n📁 Found image files in current directory:")
-            for i, file in enumerate(cad_files[:5]):  # Show first 5
-                print(f"   {i+1}. {file.name}")
-            
+    # 1) Code fence unwrap
+    if t.startswith("```"):
+        parts = t.split("```")
+        # try each fenced block that isn't a language tag
+        for p in parts:
+            p = p.strip()
+            if not p or p.lower().startswith(("json", "javascript")):
+                continue
             try:
-                choice = input(f"\nSelect file (1-{min(5, len(cad_files))}) or press Enter to skip: ")
-                if choice and choice.isdigit() and 1 <= int(choice) <= len(cad_files):
-                    IMAGE_PATH = str(cad_files[int(choice)-1])
-                    print(f"✅ Selected: {IMAGE_PATH}")
-            except (KeyboardInterrupt, EOFError):
-                print("\nExiting...")
-                return
-        
-        if IMAGE_PATH == "input_ss.jpg" and not os.path.exists(IMAGE_PATH):
-            print("\n❌ No 'input_ss.jpg' file found. Please save your CAD image with this exact name.")
-            return
-    
-    # Create and run extractor
-    try:
-        extractor = CADGeometryExtractor(IMAGE_PATH, API_KEY)
-        success = extractor.run_complete_extraction()
-        
-        if success:
-            print("\n✨ Extraction completed successfully!")
-        else:
-            print("\n❌ Extraction failed. Check the error messages above.")
-            
-    except KeyboardInterrupt:
-        print("\n\n🛑 Extraction cancelled by user")
-    except Exception as e:
-        print(f"\n❌ Unexpected error: {e}")
-        print("Please check your image file and API key")
+                return json.loads(p)
+            except Exception:
+                pass  # try next strategy
 
+    # 2) Find first balanced {...}
+    start = t.find("{")
+    end = t.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        candidate = t[start:end + 1]
+        # try direct
+        try:
+            return json.loads(candidate)
+        except Exception:
+            # try to balance braces by scanning
+            stack = 0
+            for i, ch in enumerate(t[start:], start):
+                if ch == "{":
+                    stack += 1
+                elif ch == "}":
+                    stack -= 1
+                    if stack == 0:
+                        try:
+                            return json.loads(t[start:i + 1])
+                        except Exception:
+                            break
+
+    # 3) Give up: raise with helpful snippet
+    raise ValueError("Could not parse JSON from Claude response.\n--- RAW START ---\n"
+                     f"{t[:1200]}\n--- RAW END ---")
+
+# ---------------- Anthropic call ----------------
+def call_claude(image_b64: str, media_type: str, api_key: str, debug: bool=False) -> Dict[str, Any]:
+    client = anthropic.Anthropic(api_key=api_key)
+    msg = client.messages.create(
+        model=MODEL_NAME,
+        temperature=TEMPERATURE,
+        max_tokens=MAX_TOKENS,
+        system="Return ONLY valid JSON. No code fences. No extra text.",
+        messages=[{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": SCHEMA_PROMPT},
+                {"type": "image",
+                 "source": {"type": "base64", "media_type": media_type, "data": image_b64}}
+            ],
+        }],
+    )
+    raw = "".join([blk.text for blk in msg.content if getattr(blk, "text", None)])
+    if debug:
+        with open("claude_raw_reply.txt", "w", encoding="utf-8") as f:
+            f.write(raw or "")
+        print("🔎 Saved Claude raw reply to claude_raw_reply.txt")
+    return extract_json(raw or "")
+
+# ----------------- LISP GENERATOR -----------------
+
+# 1) Global compatibility patch: override any old foreach-based ensure-layers
+COMPAT_PATCH = r"""
+(vl-load-com)
+;;; Compat: override any old ensure-layers that used FOREACH (causes 'incorrect object to bind: T')
+(defun ensure-layer (name color /)
+  (if (tblsearch "LAYER" name)
+    (vl-cmdf "_.-LAYER" "_S" name "")
+    (progn (vl-cmdf "_.-LAYER" "_M" name "_C" (itoa color) name "") (vl-cmdf "_.-LAYER" ""))
+  )
+  name
+)
+(defun ensure-layers (lst / a)
+  (while lst (setq a (car lst)) (apply 'ensure-layer a) (setq lst (cdr lst)))
+)
+"""
+
+# 2) Namespaced helpers used by our new command
+LISP_HELPERS = r"""
+;;; ---------- Safe, namespaced helpers ----------
+(defun g3c-ensure-layer (name color /)
+  (if (tblsearch "LAYER" name)
+    (vl-cmdf "_.-LAYER" "_S" name "")
+    (progn (vl-cmdf "_.-LAYER" "_M" name "_C" (itoa color) name "") (vl-cmdf "_.-LAYER" ""))
+  )
+  name
+)
+(defun g3c-ensure-layers (lst / a)
+  (while lst (setq a (car lst)) (apply 'g3c-ensure-layer a) (setq lst (cdr lst)))
+)
+(defun g3c-create-all-layers ( / )
+  (g3c-ensure-layers
+    '(
+      ("CABINET-FRAME" 7) ("CABINET-PANELS" 7)
+      ("RED-DRAWERS" 1) ("BLUE-DRAWERS" 5) ("GREEN-DRAWERS" 3)
+      ("CYAN-DRAWERS" 4) ("MAGENTA-DRAWERS" 6) ("YELLOW-DRAWERS" 2)
+      ("DOORS-CLOSED" 8) ("DOORS-OPEN" 6) ("HANDLES" 7) ("HINGES" 9)
+      ("ORANGE-AREAS" 30) ("YELLOW-AREAS" 2) ("VIOLET-AREAS" 200) ("DARK-BLUE" 5)
+    )
+  )
+)
+(defun g3c-create-cabinet-frame (x y z width height depth / t)
+  (setq t 18.0)
+  (command "_.layer" "_set" "CABINET-FRAME" "")
+  (command "_.box" (list x y z) (list (+ x width) (+ y depth) (+ z t)))
+  (command "_.box" (list x y (- (+ z height) t)) (list (+ x width) (+ y depth) (+ z height)))
+  (command "_.box" (list x y z) (list (+ x t) (+ y depth) (+ z height)))
+  (command "_.box" (list (- (+ x width) t) y z) (list (+ x width) (+ y depth) (+ z height)))
+  (command "_.box" (list x (- (+ y depth) t) z) (list (+ x width) (+ y depth) (+ z height)))
+)
+(defun g3c-create-vertical-divider (x0 y0 z0 z1 th /)
+  (command "_.layer" "_set" "CABINET-PANELS" "")
+  (command "_.box" (list x0 y0 z0) (list (+ x0 th) (+ y0 582.0) z1))
+)
+(defun g3c-create-horizontal-divider (x0 x1 y0 z0 th /)
+  (command "_.layer" "_set" "CABINET-PANELS" "")
+  (command "_.box" (list x0 y0 z0) (list x1 (+ y0 564.0) (+ z0 th)))
+)
+(defun g3c-create-closed-drawer (x y z width depth height /)
+  (command "_.box" (list (+ x 5.0) y (+ z 5.0)) (list (+ x width -5.0) (+ y 20.0) (+ z height -5.0)))
+  (command "_.box" (list (+ x 10.0) (+ y 20.0) (+ z 10.0)) (list (+ x width -10.0) (+ y depth -30.0) (+ z height -10.0)))
+  (command "_.layer" "_set" "HANDLES" "")
+  (command "_.box" (list (+ x (/ width 2.0) -20.0) (- y 5.0) (+ z (/ height 2.0) -3.0))
+                  (list (+ x (/ width 2.0)  20.0) y (+ z (/ height 2.0)  3.0)))
+)
+(defun g3c-create-open-drawer (x y z width depth height pull /)
+  (command "_.box" (list (+ x 5.0) (- y pull) (+ z 5.0))
+                  (list (+ x width -5.0) (- y pull -20.0) (+ z height -5.0)))
+  (command "_.box" (list (+ x 10.0) (- y pull -20.0) (+ z 10.0))
+                  (list (+ x width -10.0) (+ y 20.0) (+ z height -10.0)))
+  (command "_.layer" "_set" "HANDLES" "")
+  (command "_.box" (list (+ x (/ width 2.0) -20.0) (- y pull -25.0) (+ z (/ height 2.0) -3.0))
+                  (list (+ x (/ width 2.0)  20.0) (- y pull -23.0) (+ z (/ height 2.0)  3.0)))
+)
+(defun g3c-create-cabinet-door (x y z width thick height openp /)
+  (if openp
+    (command "_.box" (list (- x thick) (+ y 50.0) (+ z 5.0)) (list x (+ y 50.0) (+ z height -5.0)))
+    (command "_.box" (list (+ x 5.0) y (+ z 5.0)) (list (+ x width -5.0) (+ y thick) (+ z height -5.0)))
+  )
+  (command "_.layer" "_set" "HANDLES" "")
+  (if openp
+    (command "_.box" (list (- x thick -2.0) (+ y 20.0) (+ z (/ height 2.0) -5.0))
+                     (list (- x thick -4.0) (+ y 22.0) (+ z (/ height 2.0)  5.0)))
+    (command "_.box" (list (+ x width -40.0) (- y 5.0) (+ z (/ height 2.0) -5.0))
+                     (list (+ x width -38.0) y (+ z (/ height 2.0)  5.0)))
+  )
+)
+(defun g3c-setup-3d-view ( / )
+  (command "_.view" "_swiso")
+  (command "_.zoom" "_extents")
+  (command "_.vscurrent" "_realistic")
+  (command "_.regen")
+)
+(defun C:TOPVIEW () (command "_.view" "_top") (command "_.zoom" "_extents") (princ))
+(defun C:FRONTVIEW () (command "_.view" "_front") (command "_.zoom" "_extents") (princ))
+(defun C:SIDEVIEW () (command "_.view" "_right") (command "_.zoom" "_extents") (princ))
+(defun C:ISOVIEW () (command "_.view" "_swiso") (command "_.zoom" "_extents") (princ))
+"""
+
+def lisp_escape_num(v: float) -> str:
+    return f"{float(v):.4f}".rstrip('0').rstrip('.') if isinstance(v, (int, float)) else str(v)
+
+def emit_drawer(d: Dict[str, Any]) -> str:
+    x = lisp_escape_num(d["x"])
+    y = lisp_escape_num(d.get("y_front", 0.0))
+    z = lisp_escape_num(d["z"])
+    w = lisp_escape_num(d["width"])
+    h = lisp_escape_num(d["height"])
+    depth = lisp_escape_num(d.get("depth", 600.0))
+    layer = d.get("layer", "RED-DRAWERS")
+    if d.get("state", "closed").lower() == "open":
+        pull = lisp_escape_num(max(0.0, float(d.get("open_pull", 150.0))))
+        call = f'(g3c-create-open-drawer {x} {y} {z} {w} {depth} {h} {pull})'
+    else:
+        call = f'(g3c-create-closed-drawer {x} {y} {z} {w} {depth} {h})'
+    return f'  (command "_.layer" "_set" "{layer}" "")\n  {call}\n'
+
+def emit_divider(v: Dict[str, Any]) -> str:
+    th = lisp_escape_num(v.get("thickness", 18.0))
+    if v.get("type", "vertical") == "horizontal":
+        x0 = lisp_escape_num(v["x0"]); x1 = lisp_escape_num(v["x1"])
+        y0 = lisp_escape_num(v.get("y0", 18.0)); z0 = lisp_escape_num(v["z0"])
+        return f'  (g3c-create-horizontal-divider {x0} {x1} {y0} {z0} {th})\n'
+    else:
+        x0 = lisp_escape_num(v["x0"]); y0 = lisp_escape_num(v.get("y0", 18.0))
+        z0 = lisp_escape_num(v["z0"]); z1 = lisp_escape_num(v["z1"])
+        return f'  (g3c-create-vertical-divider {x0} {y0} {z0} {z1} {th})\n'
+
+def emit_door(d: Dict[str, Any]) -> str:
+    x = lisp_escape_num(d["x"])
+    y = lisp_escape_num(d.get("y_front", 0.0))
+    z = lisp_escape_num(d["z"])
+    w = lisp_escape_num(d["width"])
+    h = lisp_escape_num(d["height"])
+    thick = lisp_escape_num(d.get("thickness", 20.0))
+    is_open = "T" if d.get("state", "closed").lower() == "open" else "nil"
+    layer = "DOORS-OPEN" if is_open == "T" else "DOORS-CLOSED"
+    return f'  (command "_.layer" "_set" "{layer}" "")\n  (g3c-create-cabinet-door {x} {y} {z} {w} {thick} {h} {is_open})\n'
+
+def render_lisp(plan: Dict[str, Any]) -> str:
+    height = float(plan.get("height", 2100.0))
+    depth = float(plan.get("depth", 600.0))
+    body = []
+    body.append('(defun C:G3C ( / oldcmdecho oldosmode)\n'
+                '  (setq oldcmdecho (getvar "cmdecho") oldosmode (getvar "osmode"))\n'
+                '  (setvar "cmdecho" 0) (setvar "osmode" 0)\n'
+                '  (command "_.undo" "_begin")\n'
+                '  (princ "\\nGenerating 3D Cabinet from image...")\n'
+                '  (command "_.units" "2" "2" "1" "2" "0" "n")\n'
+                '  (setvar "isolines" 8) (setvar "facetres" 3.0) (setvar "dispsilh" 1)\n'
+                '  (g3c-create-all-layers)\n')
+    for c in plan.get("cabinets", []):
+        x = lisp_escape_num(c.get("x", 0.0))
+        w = lisp_escape_num(c.get("width", 1000.0))
+        h = lisp_escape_num(c.get("height", height))
+        d = lisp_escape_num(c.get("depth", depth))
+        body.append(f'  ;; Cabinet at x={x} width={w}\n')
+        body.append(f'  (g3c-create-cabinet-frame {x} 0.0 0.0 {w} {h} {d})\n')
+        for v in c.get("dividers", []): body.append(emit_divider(v))
+        for dr in c.get("drawers", []): body.append(emit_drawer(dr))
+        for door in c.get("doors", []): body.append(emit_door(door))
+    body.append('  (g3c-setup-3d-view)\n'
+                '  (command "_.undo" "_end")\n'
+                '  (setvar "cmdecho" oldcmdecho) (setvar "osmode" oldosmode)\n'
+                '  (princ "\\nExact 3D Cabinet complete!") (princ)\n'
+                ')\n'
+                '(defun C:GENERATE3DCABINET () (C:G3C))\n')
+    banner = r'''
+(princ "\n========================================")
+(princ "\nG3C (from image) — commands: G3C, TOPVIEW, FRONTVIEW, SIDEVIEW, ISOVIEW")
+(princ "\n(Old alias GENERATE3DCABINET also calls the new code.)")
+(princ "\n========================================")
+(princ)
+'''
+    return COMPAT_PATCH + "\n" + LISP_HELPERS + "\n" + "".join(body) + banner
+
+# ---------------- CLI ----------------
+def main():
+    load_dotenv()
+    ap = argparse.ArgumentParser(description="Image → GENERATE3DCABINET LISP")
+    ap.add_argument("image", help="Input image (PNG/JPG)")
+    ap.add_argument("-o", "--out", default="GENERATE3DCABINET_from_image.lsp", help="Output LISP file")
+    ap.add_argument("--thickness", type=float, default=None, help="Force panel thickness (mm)")
+    ap.add_argument("--height", type=float, default=None, help="Force overall height (mm)")
+    ap.add_argument("--depth", type=float, default=None, help="Force overall depth (mm)")
+    ap.add_argument("--debug", action="store_true", help="Save Claude raw reply to claude_raw_reply.txt")
+    args = ap.parse_args()
+
+    api_key = os.getenv("ANTHROPIC_API_KEY")
+    if not api_key:
+        raise SystemExit("Set ANTHROPIC_API_KEY in env or .env")
+
+    b64, media_type = image_to_base64_png(args.image)
+    plan = call_claude(b64, media_type, api_key, debug=args.debug)
+
+    # Optional overrides
+    if args.thickness is not None: plan["thickness"] = float(args.thickness)
+    if args.height is not None:    plan["height"]    = float(args.height)
+    if args.depth is not None:     plan["depth"]     = float(args.depth)
+
+    lsp = render_lisp(plan)
+    with open(args.out, "w", encoding="utf-8") as f:
+        f.write(lsp)
+    print(f"✅ Wrote LISP to: {args.out}\n   In AutoCAD: APPLOAD it, then run G3C (or GENERATE3DCABINET).")
 
 if __name__ == "__main__":
     main()
